@@ -1,0 +1,16 @@
+{
+  "name": "ender/recipes",
+  "description": "Declarative recipes with preview, conflict detection and versioned configuration storage.",
+  "type": "library",
+  "license": "BSD-3-Clause",
+  "require": {
+    "php": "^8.4",
+    "ender/application": "^0.1",
+    "composer/semver": "^3.4"
+  },
+  "autoload": {
+    "psr-4": {
+      "GalacticShrine\\Ender\\Recipes\\": "src/"
+    }
+  }
+}

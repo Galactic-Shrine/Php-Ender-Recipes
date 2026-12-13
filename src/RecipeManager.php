@@ -18,6 +18,12 @@ final readonly class RecipeManager
         return $Snapshot;
     }
     public function Installed(): array { return $this->Snapshot()['data']['recipes'] ?? []; }
+    public function Revision(): int { return $this->Snapshot()['revision']; }
+
+    public function RecoverPending(): void
+    {
+        $this->Locked(static fn(): int => 0);
+    }
 
     public function Preview(array $Recipe): array
     {
@@ -29,7 +35,7 @@ final readonly class RecipeManager
             'files_to_create' => array_keys($NewFiles)];
     }
 
-    private function Build(array $Document, array $Recipe): array
+    private function Build(array $Document, array $Recipe, array $Removed = []): array
     {
         RecipeRepository::Check($Recipe['manifest']);
         $Name = $Recipe['manifest']['name'];
@@ -40,6 +46,7 @@ final readonly class RecipeManager
         }
         $Record = ['version' => $Recipe['manifest']['version'], 'channel' => $Recipe['channel'],
             'checksum' => $Recipe['checksum'], 'configuration' => [], 'files' => []];
+        if (($Recipe['automatic'] ?? false) === true) { $Record['automatic'] = true; }
         foreach ($Recipe['manifest']['configuration'] as $Patch) {
             $Path = $Patch['path']; $Mode = $Patch['mode'] ?? 'add';
             foreach ($Installed as $Other) {
@@ -67,7 +74,7 @@ final readonly class RecipeManager
         foreach ($Recipe['files'] as $Relative => $Contents) {
             $Path = Paths::Target($this->Root, $Relative);
             $Hash = hash('sha256', $Contents);
-            $Owned = !file_exists($Path);
+            $Owned = isset($Removed[$Relative]) || !file_exists($Path);
             if (!$Owned && (!is_file($Path) || hash_file('sha256', $Path) !== $Hash)) { throw new \RuntimeException('Recipe file conflict: ' . $Relative); }
             if ($Owned) { $NewFiles[$Relative] = $Contents; }
             $Record['files'][$Relative] = ['sha256' => $Hash, 'owned' => $Owned];
@@ -84,26 +91,7 @@ final readonly class RecipeManager
             if ($Snapshot['revision'] !== $ExpectedRevision) { throw new \RuntimeException('Configuration revision changed; preview the recipe again.'); }
             [$Document, $NewFiles, $Already] = $this->Build($Snapshot['data'], $Recipe);
             if ($Already) { return $Snapshot['revision']; }
-            $Created = [];
-            try {
-                foreach ($NewFiles as $Relative => $Contents) {
-                    Paths::Parents($this->Root, $Relative);
-                    $Path = Paths::Target($this->Root, $Relative);
-                    $Handle = @fopen($Path, 'x');
-                    if ($Handle === false) { throw new \RuntimeException('Cannot exclusively create recipe file: ' . $Relative); }
-                    $Created[$Relative] = hash('sha256', $Contents);
-                    try {
-                        if (fwrite($Handle, $Contents) !== strlen($Contents)) { throw new \RuntimeException('Recipe file write failed.'); }
-                    } finally { fclose($Handle); }
-                }
-                return $this->Store->Save($this->Key, $ExpectedRevision, $Document);
-            } catch (\Throwable $Error) {
-                foreach ($Created as $Relative => $Hash) {
-                    $Path = Paths::Target($this->Root, $Relative);
-                    if (is_file($Path) && hash_file('sha256', $Path) === $Hash) { unlink($Path); }
-                }
-                throw $Error;
-            }
+            return $this->Commit($Recipe['manifest']['name'], $ExpectedRevision, $Document, [], $NewFiles);
         });
     }
 
@@ -147,7 +135,7 @@ final readonly class RecipeManager
             if ($Transferred) { continue; }
             $Path = Paths::Target($this->Root, $Relative);
             if (!is_file($Path) || hash_file('sha256', $Path) !== $State['sha256']) { throw new \RuntimeException('Recipe file was edited; removal stopped: ' . $Relative); }
-            $Files[$Relative] = $Path;
+            $Files[$Relative] = $State['sha256'];
         }
         $Document['recipes'] = $OtherRecords;
         ConfigurationDocument::Validate($Document);
@@ -167,31 +155,139 @@ final readonly class RecipeManager
             $Snapshot = $this->Snapshot();
             if ($Snapshot['revision'] !== $ExpectedRevision) { throw new \RuntimeException('Configuration revision changed; preview removal again.'); }
             [$Document, $Files] = $this->BuildRemoval($Snapshot['data'], $Name);
-            $Moved = [];
-            $Stage = 'var/recipes/recovery-' . bin2hex(random_bytes(8));
-            Paths::Parents($this->Root, $Stage . '/journal.json');
-            $Journal = Paths::Target($this->Root, $Stage . '/journal.json', true);
-            $Plan = ['recipe' => $Name, 'expected_revision' => $ExpectedRevision, 'files' => array_keys($Files)];
-            file_put_contents($Journal, json_encode($Plan, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT), LOCK_EX);
-            try {
-                foreach ($Files as $Relative => $Path) {
-                    $Backup = Paths::Target($this->Root, $Stage . '/' . hash('sha256', $Relative), true);
-                    if (!rename($Path, $Backup)) { throw new \RuntimeException('Cannot stage recipe removal.'); }
-                    $Moved[$Relative] = $Backup;
-                }
-                $Revision = $this->Store->Save($this->Key, $ExpectedRevision, $Document);
-            } catch (\Throwable $Error) {
-                foreach ($Moved as $Relative => $Backup) {
-                    $Path = Paths::Target($this->Root, $Relative);
-                    if (file_exists($Path) || !rename($Backup, $Path)) { throw new \RuntimeException('Removal recovery required in ' . $Stage, previous: $Error); }
-                }
-                unlink($Journal); rmdir(dirname($Journal));
-                throw $Error;
-            }
-            foreach ($Moved as $Backup) { unlink($Backup); }
-            unlink($Journal); rmdir(dirname($Journal));
-            return $Revision;
+            return $this->Commit($Name, $ExpectedRevision, $Document, $Files, []);
         });
+    }
+
+    public function PreviewUpdate(array $Recipe): array
+    {
+        $Snapshot = $this->Snapshot();
+        $Name = $Recipe['manifest']['name'];
+        [, $Removed, $Created] = $this->BuildUpdate($Snapshot['data'], $Recipe);
+        return ['recipe' => $Name, 'version' => $Recipe['manifest']['version'], 'expected_revision' => $Snapshot['revision'],
+            'configuration_paths' => array_column($Recipe['manifest']['configuration'], 'path'),
+            'files_to_remove' => array_keys($Removed), 'files_to_create' => array_keys($Created)];
+    }
+
+    public function Update(array $Recipe, int $ExpectedRevision): int
+    {
+        return $this->Locked(function () use ($Recipe, $ExpectedRevision): int {
+            $Snapshot = $this->Snapshot();
+            if ($Snapshot['revision'] !== $ExpectedRevision) { throw new \RuntimeException('Configuration revision changed; preview the update again.'); }
+            [$Document, $Removed, $Created] = $this->BuildUpdate($Snapshot['data'], $Recipe);
+            if ($Document === $Snapshot['data']) { return $ExpectedRevision; }
+            return $this->Commit($Recipe['manifest']['name'], $ExpectedRevision, $Document, $Removed, $Created);
+        });
+    }
+
+    private function BuildUpdate(array $Document, array $Recipe): array
+    {
+        $Name = $Recipe['manifest']['name'];
+        $Previous = $Document['recipes'][$Name] ?? throw new \RuntimeException('Recipe is not installed.');
+        if ($Previous['channel'] !== $Recipe['channel']) { throw new \RuntimeException('Recipe provenance changed.'); }
+        if ($Previous['checksum'] === $Recipe['checksum']) { return [$Document, [], []]; }
+        if (version_compare($Recipe['manifest']['version'], $Previous['version'], '<=')) {
+            throw new \RuntimeException('Recipe contents changed without a higher version.');
+        }
+        $Recipe['automatic'] = $Previous['automatic'] ?? false;
+        [$Document, $Removed] = $this->BuildRemoval($Document, $Name);
+        [$Document, $Created] = $this->Build($Document, $Recipe, $Removed);
+        return [$Document, $Removed, $Created];
+    }
+
+    private function Commit(string $Name, int $Expected, array $Document, array $Removed, array $Created): int
+    {
+        if ($Removed === [] && $Created === []) { return $this->Store->Save($this->Key, $Expected, $Document); }
+        $Stage = 'var/recipes/recovery-' . bin2hex(random_bytes(8));
+        $RelativeJournal = $Stage . '/journal.json';
+        Paths::Parents($this->Root, $RelativeJournal);
+        $Journal = Paths::Target($this->Root, $RelativeJournal, true);
+        $Plan = ['recipe' => $Name, 'expected' => $Expected, 'checksum' => $Document['recipes'][$Name]['checksum'] ?? null,
+            'removed' => $Removed, 'created' => array_map(static fn(string $Contents): string => hash('sha256', $Contents), $Created)];
+        $Data = json_encode($Plan, JSON_THROW_ON_ERROR);
+        if (file_put_contents($Journal, $Data, LOCK_EX) !== strlen($Data)) { throw new \RuntimeException('Cannot persist recipe recovery plan.'); }
+        $Published = [];
+        try {
+            foreach ($Removed as $Relative => $Hash) {
+                $Path = Paths::Target($this->Root, $Relative);
+                $Backup = Paths::Target($this->Root, $Stage . '/old-' . hash('sha256', $Relative), true);
+                if (!is_file($Path) || hash_file('sha256', $Path) !== $Hash || !rename($Path, $Backup)) {
+                    throw new \RuntimeException('Cannot stage modified recipe file: ' . $Relative);
+                }
+            }
+            foreach ($Created as $Relative => $Contents) {
+                $Staged = Paths::Target($this->Root, $Stage . '/new-' . hash('sha256', $Relative), true);
+                if (file_put_contents($Staged, $Contents) !== strlen($Contents)) { throw new \RuntimeException('Cannot stage recipe file.'); }
+                Paths::Parents($this->Root, $Relative);
+                if (!@link($Staged, Paths::Target($this->Root, $Relative))) {
+                    throw new \RuntimeException('Cannot exclusively publish recipe file: ' . $Relative);
+                }
+                $Published[$Relative] = true;
+                $Marker = Paths::Target($this->Root, $Stage . '/published-' . hash('sha256', $Relative), true);
+                if (file_put_contents($Marker, '1') !== 1) { throw new \RuntimeException('Cannot record published recipe file.'); }
+            }
+            $Revision = $this->Store->Save($this->Key, $Expected, $Document);
+        } catch (\Throwable $Error) {
+            $this->Recover($Stage, $Published);
+            throw $Error;
+        }
+        $this->Recover($Stage);
+        return $Revision;
+    }
+
+    private function Recover(string $Stage, ?array $Published = null): void
+    {
+        $Journal = Paths::Target($this->Root, $Stage . '/journal.json', true);
+        $Plan = json_decode(file_get_contents($Journal), true, 16, JSON_THROW_ON_ERROR);
+        if (!is_array($Plan) || !isset($Plan['expected'], $Plan['recipe'], $Plan['created'], $Plan['removed'])
+            || !array_key_exists('checksum', $Plan)) {
+            throw new \RuntimeException('Manual recipe recovery required in ' . $Stage);
+        }
+        $Current = $this->Snapshot();
+        $Committed = $Current['revision'] > $Plan['expected'] &&
+            ($Current['data']['recipes'][$Plan['recipe']]['checksum'] ?? null) === $Plan['checksum'];
+        if (!$Committed) {
+            foreach ($Plan['created'] as $Relative => $Hash) {
+                $Path = Paths::Target($this->Root, $Relative);
+                $Id = hash('sha256', $Relative);
+                $Backup = Paths::Target($this->Root, $Stage . '/old-' . $Id, true);
+                $Staged = Paths::Target($this->Root, $Stage . '/new-' . $Id, true);
+                if (!file_exists($Path) || (isset($Plan['removed'][$Relative]) && !is_file($Backup))) { continue; }
+                $Marker = Paths::Target($this->Root, $Stage . '/published-' . $Id, true);
+                if ($Published !== null && !isset($Published[$Relative])) { continue; }
+                if ($Published === null && !is_file($Marker) && !self::SameFile($Staged, $Path)) {
+                    if (is_file($Staged)) { throw new \RuntimeException('Manual recipe recovery required in ' . $Stage); }
+                    continue;
+                }
+                if (!is_file($Path) || hash_file('sha256', $Path) !== $Hash || !unlink($Path)) {
+                    throw new \RuntimeException('Generated file changed before recovery: ' . $Relative);
+                }
+            }
+        }
+        foreach ($Plan['removed'] as $Relative => $Hash) {
+            $Backup = Paths::Target($this->Root, $Stage . '/old-' . hash('sha256', $Relative), true);
+            if (!is_file($Backup)) { continue; }
+            $Path = Paths::Target($this->Root, $Relative);
+            if (hash_file('sha256', $Backup) !== $Hash ||
+                !($Committed ? unlink($Backup) : (!file_exists($Path) && rename($Backup, $Path)))) {
+                throw new \RuntimeException('Cannot recover recipe file: ' . $Relative);
+            }
+        }
+        foreach (array_keys($Plan['created']) as $Relative) {
+            foreach (['new-', 'published-'] as $Prefix) {
+                $Staged = Paths::Target($this->Root, $Stage . '/' . $Prefix . hash('sha256', $Relative), true);
+                if (file_exists($Staged) && !unlink($Staged)) { throw new \RuntimeException('Cannot clean recipe staging files.'); }
+            }
+        }
+        if (!unlink($Journal) || !rmdir(dirname($Journal))) { throw new \RuntimeException('Cannot clean the recipe recovery journal.'); }
+    }
+
+    private static function SameFile(string $First, string $Second): bool
+    {
+        $Source = @stat($First);
+        $Target = @stat($Second);
+        return $Source !== false && $Target !== false && $Source['ino'] !== 0 &&
+            $Source['ino'] === $Target['ino'] && $Source['dev'] === $Target['dev'];
     }
 
     private function Locked(\Closure $Operation): int
@@ -202,6 +298,9 @@ final readonly class RecipeManager
         if ($Handle === false) { throw new \RuntimeException('Cannot open recipe operation lock.'); }
         try {
             if (!flock($Handle, LOCK_EX)) { throw new \RuntimeException('Cannot lock recipe operation.'); }
+            foreach (glob(dirname(Paths::Target($this->Root, $Relative, true)) . '/recovery-*', GLOB_ONLYDIR) ?: [] as $Pending) {
+                $this->Recover('var/recipes/' . basename($Pending));
+            }
             return $Operation();
         } finally { flock($Handle, LOCK_UN); fclose($Handle); }
     }

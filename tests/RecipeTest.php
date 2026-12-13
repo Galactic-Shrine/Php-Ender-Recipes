@@ -6,7 +6,7 @@ use GalacticShrine\Ender\Application\{Bootstrap, ConfigurationStorage, Kernel};
 use GalacticShrine\Ender\Console\Output\BufferedOutput;
 use GalacticShrine\Ender\DevTool\ProfileRepository;
 use GalacticShrine\Ender\DoctrineDbal\ConnectionFactory;
-use GalacticShrine\Ender\Recipes\{Paths, RecipeManager, RecipeRepository};
+use GalacticShrine\Ender\Recipes\{Paths, RecipeManager, RecipeReconciler, RecipeRepository};
 use GalacticShrine\Ender\Storage\VersionedStoreInterface;
 use GalacticShrine\Ender\Storage\Exception\StorageConflictException;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -114,6 +114,63 @@ final class RecipeTest extends TestCase
         try { $Manager->Remove('community/welcome', 2); self::fail('Commit failure ignored'); } catch (StorageConflictException) {}
         self::assertFileExists($this->Root . '/resources/welcome.txt');
         self::assertArrayHasKey('community/welcome', $Base->Load('application')['data']['recipes']);
+    }
+
+    public function testInterruptedRemovalRestoresTheRecordedFileBeforeRetry(): void
+    {
+        $Store = $this->Store();
+        $Manager = new RecipeManager($this->Root, $Store, 'application');
+        $Recipe = $this->Recipe();
+        $Revision = $Manager->Apply($Recipe, 1);
+        $File = 'resources/welcome.txt';
+        $Path = $this->Root . '/' . $File;
+        $Stage = $this->Root . '/var/recipes/recovery-interrupted';
+        mkdir($Stage);
+        $Journal = ['recipe' => 'community/welcome', 'expected' => $Revision, 'checksum' => null,
+            'removed' => [$File => hash_file('sha256', $Path)], 'created' => []];
+        file_put_contents($Stage . '/journal.json', json_encode($Journal, JSON_THROW_ON_ERROR));
+        rename($Path, $Stage . '/old-' . hash('sha256', $File));
+        self::assertFileDoesNotExist($Path);
+        $Manager->RecoverPending();
+        self::assertSame($Recipe['files'][$File], file_get_contents($Path));
+        self::assertSame($Revision, $Manager->Revision());
+        self::assertDirectoryDoesNotExist($Stage);
+        $Manager->Remove('community/welcome', $Revision);
+        self::assertFileDoesNotExist($Path);
+    }
+
+    public function testManualUpdateKeepsTheComposerRecipePinConsistent(): void
+    {
+        $Manager = new RecipeManager($this->Root, $this->Store(), 'application');
+        $Recipe = $this->Recipe();
+        $Recipe['automatic'] = true;
+        $Revision = $Manager->Apply($Recipe, 1);
+        $Recipe['manifest']['version'] = '0.2.0';
+        $Recipe['checksum'] = hash('sha256', 'Version 0.2');
+        $Recipe['files']['resources/welcome.txt'] = 'Updated resource';
+        $Reconciler = new RecipeReconciler($this->Root, $Manager);
+        self::assertSame($Revision + 1, $Reconciler->UpdateRecipe($Recipe, $Revision));
+        $Lock = json_decode(file_get_contents($this->Root . '/ender.lock'), true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame('0.2.0', $Lock['recipes']['community/welcome']['version']);
+        self::assertSame('Updated resource', file_get_contents($this->Root . '/resources/welcome.txt'));
+    }
+
+    public function testCatalogRejectsChangedContentAndExecutableFiles(): void
+    {
+        $Manifest = $this->Recipe()['manifest'];
+        $Base = $this->Root . '/community/welcome/0.1.0';
+        mkdir($Base . '/files', 0700, true);
+        file_put_contents($Base . '/files/welcome.txt', 'Changed');
+        file_put_contents($Base . '/manifest.json', json_encode($Manifest, JSON_THROW_ON_ERROR));
+        file_put_contents($this->Root . '/catalog.json', json_encode(['schema' => 1, 'channel' => 'contrib',
+            'recipes' => ['community/welcome/0.1.0' => $this->Recipe()['checksum']]], JSON_THROW_ON_ERROR));
+        try {
+            (new RecipeRepository($this->Root, true))->Load('community/welcome', null, ['ender/application' => '0.1.0'], true);
+            self::fail('A resource with a different checksum was accepted.');
+        } catch (\RuntimeException $Error) { self::assertStringContainsString('checksum', $Error->getMessage()); }
+        $Manifest['files']['public/example.php.txt'] = 'files/welcome.txt';
+        $this->expectException(\InvalidArgumentException::class);
+        RecipeRepository::Check($Manifest);
     }
     public function testContributedRecipesRequireOptInAndCompatibleDependencies(): void
     {

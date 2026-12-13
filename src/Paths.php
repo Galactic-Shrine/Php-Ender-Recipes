@@ -28,7 +28,9 @@ final class Paths
             if (is_link($Current)) { throw new \RuntimeException('Recipe paths cannot traverse symbolic links.'); }
             if (file_exists($Current)) {
                 $Real = str_replace('\\', '/', realpath($Current));
-                if (!str_starts_with(strtolower($Real) . '/', strtolower(str_replace('\\', '/', $Root)) . '/')) {
+                $Base = rtrim(str_replace('\\', '/', $Root), '/');
+                if (PHP_OS_FAMILY === 'Windows') { $Real = strtolower($Real); $Base = strtolower($Base); }
+                if (!str_starts_with($Real . '/', $Base . '/')) {
                     throw new \RuntimeException('Recipe path escapes the project.');
                 }
             }

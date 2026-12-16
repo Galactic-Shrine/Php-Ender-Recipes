@@ -1,11 +1,41 @@
-# Ender Recipes
+<p align="center"><img src="https://raw.githubusercontent.com/Galactic-Shrine/Php-Ender-Workspace/26913ee80e8c9cdedca0c0dc7d0653809427a95e/.github/Images/EnderFramework.png" width="420" alt="Bannière Ender Framework, lettrage argenté et orbite violette" /></p>
 
-Moteur de recettes déclaratives. Prévisualisation, contraintes Composer, application idempotente, registre dans le stockage choisi, refus des conflits et retrait des éléments non modifiés.
+<h1 align="center"><img src="https://raw.githubusercontent.com/Galactic-Shrine/Php-Ender-Workspace/26913ee80e8c9cdedca0c0dc7d0653809427a95e/.github/Images/Favicon.png" width="36" height="36" align="middle" alt="Emblème violet d’Ender Framework" /> Galactic Shrine Ender Recipes</h1>
 
-Le moteur ne lance aucun script ou commande fourni par une recette. Les catalogues officiels et communautaires restent dans leurs projets séparés ; les catalogues locaux sont sélectionnés explicitement.
+<p align="center"><strong>Nom court</strong> Ender Recipes<br />
+<strong>Acronyme</strong> G.S.E.R.C.P.<br />
+<strong>Langage</strong> PHP 8.4 minimum<br />
+<strong>Ender 1.x</strong> PHP 8.4 et 8.5<br />
+<strong>Dépôt</strong> Php-Ender-Recipes<br />
+<strong>Paquet Composer</strong> ender/recipes</p>
 
-[Commandes et format](../Php-Ender-Documentation/RECIPES.md) · [Schéma JSON](recipe.schema.json)
+<p align="center"><a href="README.en.md">English</a> | <strong>Français</strong></p>
 
-Tests depuis Php-Ender-QualityAssurance :
+<p align="center">
+  <img src="https://img.shields.io/badge/Statut-Alpha-805500?style=flat-square" alt="Statut · Alpha" />
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/Licence-BSD--3--Clause-21604A?style=flat-square" alt="Licence · BSD-3-Clause" /></a>
+  <!-- ALL-CONTRIBUTORS-BADGE:START -->
+  <a href="#contributeurs"><img src="https://img.shields.io/badge/all_contributors-1-orange.svg?style=flat-square" alt="All Contributors" /></a>
+  <!-- ALL-CONTRIBUTORS-BADGE:END -->
+</p>
 
-    php vendor/bin/phpunit --configuration phpunit.xml --filter RecipeTest
+<p align="center">Ender Recipes prépare et applique les recettes de configuration des paquets Composer. Le moteur détecte les conflits et conserve les fichiers personnalisés lors du retrait d’une recette. <a href="GUIDE.md">Guide technique</a>. <strong>Ce projet est en version alpha et n’est pas destiné à la production.</strong></p>
+
+<h2 align="center"><a name="contributeurs"></a>Contributeurs</h2>
+
+<!-- ALL-CONTRIBUTORS-LIST:START -->
+<table align="center">
+  <tbody>
+    <tr>
+      <td align="center">
+        <a href="https://github.com/GsKizuna"><img src="https://avatars.githubusercontent.com/u/2974534?v=4&amp;s=80" width="80" alt=""/><br/><strong>GsKizuna</strong></a><br/>
+        <a href="https://github.com/Galactic-Shrine/Php-Ender-Recipes/commits?author=GsKizuna" title="Code">💻 Code</a>
+      </td>
+    </tr>
+  </tbody>
+</table>
+<!-- ALL-CONTRIBUTORS-LIST:END -->
+
+<h2 align="center">Licence</h2>
+
+<p align="center"><a href="LICENSE.md">BSD-3-Clause</a> © 2026 ⋞Galactic-Shrine⋟</p>

@@ -3,6 +3,12 @@
   "description": "Declarative recipes with preview, conflict detection and versioned configuration storage.",
   "type": "library",
   "license": "BSD-3-Clause",
+  "authors": [
+    {
+      "name": "⋞Galactic-Shrine⋟",
+      "email": "support@galactic-shrine.com"
+    }
+  ],
   "require": {
     "php": "^8.4",
     "ender/application": "^0.1",
